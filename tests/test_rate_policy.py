@@ -23,9 +23,10 @@ def test_clamp_phone_delays_enforces_minimum():
 
 
 def test_clamp_daily_cap_bounds():
-    assert clamp_daily_cap(500) == 150
+    assert clamp_daily_cap(500) == 500
     assert clamp_daily_cap(10) == 10
     assert clamp_daily_cap(None, default=80) == 80
+    assert clamp_daily_cap(0) == 1
 
 
 def test_rolling_caps_block_reason():

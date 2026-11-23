@@ -171,7 +171,6 @@ class Database:
             DEFAULT_DAILY_CAP,
             DEFAULT_DELAY_MAX,
             DEFAULT_DELAY_MIN,
-            MAX_DAILY_CAP,
             MIN_PHONE_DELAY_SEC,
             clamp_daily_cap,
         )
@@ -190,16 +189,8 @@ class Database:
                 (DEFAULT_DELAY_MIN, DEFAULT_DELAY_MAX, MIN_PHONE_DELAY_SEC, MIN_PHONE_DELAY_SEC),
             )
             self._conn.execute(
-                "UPDATE browser_accounts SET daily_cap=? WHERE daily_cap > ?",
-                (clamp_daily_cap(MAX_DAILY_CAP), MAX_DAILY_CAP),
-            )
-            self._conn.execute(
                 "UPDATE browser_accounts SET daily_cap=? WHERE daily_cap < 1",
                 (clamp_daily_cap(DEFAULT_DAILY_CAP),),
-            )
-            self._conn.execute(
-                "UPDATE accounts SET daily_cap=? WHERE daily_cap > ?",
-                (clamp_daily_cap(MAX_DAILY_CAP), MAX_DAILY_CAP),
             )
             rows = self._conn.execute("SELECT key, value FROM settings").fetchall()
             for row in rows:

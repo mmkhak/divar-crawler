@@ -21,7 +21,6 @@ from app.divar.urls import resolve_divar_search_url
 from app.exporting import listing_row, to_csv, to_xlsx
 from app.hub import EventHub
 from app.rate_policy import (
-    MAX_DAILY_CAP,
     MAX_REVEALS_PER_10_MIN,
     MAX_REVEALS_PER_HOUR,
     MIN_PHONE_DELAY_SEC,
@@ -172,9 +171,9 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             )
         if delay_max < delay_min:
             raise HTTPException(400, "بیشترین تأخیر نباید از کمترین کمتر باشد")
+        if body.default_daily_cap < 1:
+            raise HTTPException(400, "سقف روزانه پیش‌فرض باید حداقل ۱ باشد")
         cap_default = clamp_daily_cap(body.default_daily_cap)
-        if body.default_daily_cap > MAX_DAILY_CAP:
-            raise HTTPException(400, f"سقف روزانه پیش‌فرض حداکثر {MAX_DAILY_CAP} است")
         if body.phone_batch_size < 1 or body.phone_batch_size > 50:
             raise HTTPException(400, "اندازه بسته باید بین ۱ و ۵۰ باشد")
         if body.phone_batch_pause_sec < 0:
@@ -453,8 +452,6 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         if body.daily_cap is not None:
             if body.daily_cap < 1:
                 raise HTTPException(400, "سقف روزانه باید حداقل ۱ باشد")
-            if body.daily_cap > MAX_DAILY_CAP:
-                raise HTTPException(400, f"سقف روزانه هر اکانت حداکثر {MAX_DAILY_CAP} است")
             fields["daily_cap"] = clamp_daily_cap(body.daily_cap)
             # If they raise the cap after hitting limit, allow the account again today.
             if account.get("status") == "limited" and int(body.daily_cap) > int(account.get("views_today") or 0):

@@ -14,7 +14,6 @@ MIN_PHONE_DELAY_SEC = 20.0
 DEFAULT_DELAY_MIN = 25.0
 DEFAULT_DELAY_MAX = 45.0
 DEFAULT_DAILY_CAP = 80
-MAX_DAILY_CAP = 150
 
 DEFAULT_REVEALS_PER_10_MIN = 5
 DEFAULT_REVEALS_PER_HOUR = 20
@@ -51,7 +50,7 @@ def clamp_phone_delays(
 
 def clamp_daily_cap(value: int | float | None, *, default: int = DEFAULT_DAILY_CAP) -> int:
     cap = int(value if value is not None else default)
-    return max(1, min(cap, MAX_DAILY_CAP))
+    return max(1, cap)
 
 
 def clamp_setting_int(

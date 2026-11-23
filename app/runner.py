@@ -220,8 +220,9 @@ class JobManager:
                 return
             account = self._pick_browser_account()
             if account is None:
-                self.db.set_status(job_id, "error", "no browser account")
-                self._log(job_id, "هیچ اکانت Chromium فعالی نیست", "error")
+                reason = self._no_browser_account_reason()
+                self.db.set_status(job_id, "error", reason)
+                self._log(job_id, reason, "error")
                 self._emit_job(job_id)
                 return
             list_url = self._list_url_for_job(job)
@@ -851,6 +852,32 @@ class JobManager:
             views.append(view)
         return views
 
+    def _no_browser_account_reason(self) -> str:
+        rows = self.db.list_browser_accounts()
+        if not rows:
+            return "هیچ اکانت Chromium نیست؛ از برگه حساب‌ها یکی اضافه و لاگین کن"
+        today = today_key()
+        capped = [
+            r
+            for r in rows
+            if str(r.get("status") or "") == "active"
+            and int(r.get("views_today") or 0) >= int(r.get("daily_cap") or 0)
+        ]
+        if capped and not self._active_browser_accounts():
+            parts = [
+                f"{r.get('label') or r.get('id')} ({int(r.get('views_today') or 0)}/{int(r.get('daily_cap') or 0)})"
+                for r in capped
+            ]
+            return (
+                "سقف روزانه اکانت پر شده: "
+                + "، ".join(parts)
+                + " — سقف را بالا ببر یا فردا ادامه بده"
+            )
+        inactive = [r for r in rows if str(r.get("status") or "") != "active"]
+        if inactive and not any(available(account_view_from_row(r), today) for r in rows):
+            return "اکانت Chromium فعال نیست (لاگین/کپچا/محدود)؛ برگه حساب‌ها را چک کن"
+        return "هیچ اکانت Chromium آماده‌ای نیست"
+
     async def _mark_account_captcha(self, job_id: int, account_id: int) -> str:
         row = self.db.get_browser_account(account_id) or {}
         label = str(row.get("phone") or row.get("label") or f"#{account_id}")
@@ -970,11 +997,7 @@ class JobManager:
             return
         accounts = self._active_browser_accounts()
         if not accounts:
-            self._log(
-                job_id,
-                "هیچ اکانت Chromium فعالی نیست؛ از برگه حساب‌ها چند اکانت وصل کنید",
-                "error",
-            )
+            self._log(job_id, self._no_browser_account_reason(), "error")
             return
         labels = []
         for account in accounts:

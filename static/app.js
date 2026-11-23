@@ -132,7 +132,7 @@ function renderBrowserAccounts(list) {
         </div>
         <div class="row account-edit">
           <label>سقف روزانه
-            <input type="number" min="1" max="150" data-cap-input="${account.id}" value="${Number(account.daily_cap) || 80}" dir="ltr" />
+            <input type="number" min="1" data-cap-input="${account.id}" value="${Number(account.daily_cap) || 80}" dir="ltr" />
           </label>
           <label>تأخیر از
             <input type="number" min="20" step="1" data-delay-min-input="${account.id}" value="${Number(account.delay_min) || 25}" dir="ltr" />
