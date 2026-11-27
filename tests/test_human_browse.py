@@ -21,9 +21,146 @@ def test_human_list_page_cap():
 
 
 def test_fresh_list_ads_filters_seen():
-    ads = [{"token": "a", "title": "1"}, {"token": "b", "title": "2"}]
-    assert fresh_list_ads(ads, set()) == ads
+    ads = [
+        {"token": "a", "title": "1"},
+        {"token": "b", "title": "2"},
+        {"token": "b", "title": "2-dup"},
+    ]
+    assert fresh_list_ads(ads, set()) == [{"token": "a", "title": "1"}, {"token": "b", "title": "2"}]
     assert fresh_list_ads(ads, {"a"}) == [{"token": "b", "title": "2"}]
+
+
+def test_processed_tokens_dedup_across_jobs_and_slug_links(tmp_path):
+    app = create_app(tmp_path)
+    db = app.state.db
+    j1 = db.create_job(
+        {
+            "name": "j1",
+            "category": "beauty-and-haircare",
+            "keywords": [],
+            "city_id": "1",
+            "city_name": "تهران",
+            "title_filter": [],
+            "desc_filter": [],
+            "max_pages": 1,
+            "fetch_details": True,
+            "fetch_phones": True,
+            "loop": False,
+        }
+    )["id"]
+    db.upsert_listing(
+        j1,
+        {
+            "token": "some-persian-slug",
+            "title": "قدیمی",
+            "phone_status": "done",
+            "link": "https://divar.ir/v/some-persian-slug/gaI_MwEv",
+        },
+    )
+    tokens = db.processed_listing_tokens()
+    assert "gaI_MwEv" in tokens
+    assert "some-persian-slug" in tokens
+
+
+def test_open_ad_from_list_uses_new_tab_and_keeps_list_page(tmp_path):
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    from app.divar.browser import BrowserSession
+
+    class FakePage:
+        def __init__(self, url: str = "https://divar.ir/s/tehran/beauty"):
+            self.url = url
+            self.closed = False
+            self.brought_to_front = 0
+            self.goto_urls: list[str] = []
+            self.go_back_calls = 0
+
+        async def goto(self, url: str, **kwargs):
+            self.url = url
+            self.goto_urls.append(url)
+
+        async def go_back(self, **kwargs):
+            self.go_back_calls += 1
+
+        async def close(self):
+            self.closed = True
+
+        async def bring_to_front(self):
+            self.brought_to_front += 1
+
+        async def wait_for_load_state(self, *args, **kwargs):
+            pass
+
+        async def wait_for_timeout(self, ms: int):
+            pass
+
+        def locator(self, selector: str):
+            class EmptyLoc:
+                first = property(lambda self: self)
+
+                async def count(self):
+                    return 0
+
+            return EmptyLoc()
+
+    class FakeContext:
+        def __init__(self, list_page: FakePage):
+            self.pages: list[FakePage] = [list_page]
+            self.created: list[FakePage] = []
+
+        async def new_page(self) -> FakePage:
+            p = FakePage("about:blank")
+            self.pages.append(p)
+            self.created.append(p)
+            return p
+
+        @asynccontextmanager
+        async def expect_page(self, timeout=8000):
+            raise RuntimeError("unused")
+            yield  # pragma: no cover
+
+    async def run():
+        list_page = FakePage()
+        ctx = FakeContext(list_page)
+        session = BrowserSession(tmp_path / "p1")
+        session._page = list_page
+        session._context = ctx
+
+        async def fake_dismiss(page):
+            pass
+
+        async def fake_false(page):
+            return False
+
+        async def fake_reveal(page, token):
+            assert page is not list_page
+            return {"phones": ["09120000000"], "needs_login": False, "needs_captcha": False, "description": ""}
+
+        session._dismiss_overlays = fake_dismiss  # type: ignore[method-assign]
+        session._looks_like_captcha = fake_false  # type: ignore[method-assign]
+        session._looks_like_login = fake_false  # type: ignore[method-assign]
+        session._reveal_phone_on_page = fake_reveal  # type: ignore[method-assign]
+
+        res = await session.open_ad_from_list("gaI_MwEv", "https://divar.ir/s/tehran/beauty")
+        assert res["phones"] == ["09120000000"]
+        assert list_page.goto_urls == []
+        assert list_page.go_back_calls == 0
+        assert list_page.brought_to_front == 1
+        assert len(ctx.created) == 1
+        assert ctx.created[0].goto_urls == ["https://divar.ir/v/gaI_MwEv"]
+        assert ctx.created[0].closed is True
+
+        # On captcha, keep the ad tab open so the user can solve it.
+        async def fake_captcha_reveal(page, token):
+            return {"phones": [], "needs_login": False, "needs_captcha": True, "error": "captcha", "description": ""}
+
+        session._reveal_phone_on_page = fake_captcha_reveal  # type: ignore[method-assign]
+        res2 = await session.open_ad_from_list("gaCap123", "https://divar.ir/s/tehran/beauty")
+        assert res2["needs_captcha"] is True
+        assert ctx.created[1].closed is False
+
+    asyncio.run(run())
 
 
 def test_list_exhausted_after_refresh():

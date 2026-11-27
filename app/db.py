@@ -436,15 +436,31 @@ class Database:
             ).fetchone()
         return dict(claimed) if claimed else None
 
-    def processed_listing_tokens(self, job_id: int) -> set[str]:
-        """Tokens already finished for this job (skip on restart / account switch)."""
+    def processed_listing_tokens(self, job_id: int | None = None) -> set[str]:
+        """Tokens already finished (across all jobs when job_id is None)."""
         with self._lock:
-            rows = self._conn.execute(
-                """SELECT token FROM listings
-                   WHERE job_id=? AND phone_status IN ('done', 'empty', 'skipped')""",
-                (job_id,),
-            ).fetchall()
-        return {str(row["token"]) for row in rows}
+            if job_id is None:
+                rows = self._conn.execute(
+                    """SELECT token, link FROM listings
+                       WHERE phone_status IN ('done', 'empty', 'skipped')"""
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """SELECT token, link FROM listings
+                       WHERE job_id=? AND phone_status IN ('done', 'empty', 'skipped')""",
+                    (job_id,),
+                ).fetchall()
+        tokens: set[str] = set()
+        for row in rows:
+            tok = str(row["token"] or "").strip()
+            if tok:
+                tokens.add(tok)
+            link = str(row["link"] or "")
+            if "/v/" in link:
+                tail = link.split("/v/", 1)[1].split("?", 1)[0].split("#", 1)[0].strip("/")
+                if tail:
+                    tokens.add(tail.rsplit("/", 1)[-1])
+        return tokens
 
     def release_phone_claims(self, job_id: int | None = None) -> int:
         """Put interrupted 'working' rows back to pending."""

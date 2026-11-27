@@ -65,7 +65,15 @@ def human_list_page_cap(max_pages: int | None) -> int | None:
 
 
 def fresh_list_ads(ads: list[dict[str, str]], seen: set[str]) -> list[dict[str, str]]:
-    return [ad for ad in ads if ad.get("token") and ad["token"] not in seen]
+    out: list[dict[str, str]] = []
+    local_seen: set[str] = set()
+    for ad in ads:
+        token = ad.get("token")
+        if not token or token in seen or token in local_seen:
+            continue
+        local_seen.add(token)
+        out.append(ad)
+    return out
 
 
 def list_exhausted_after_refresh(empty_scrolls: int, list_refreshed: bool) -> bool:
@@ -322,7 +330,7 @@ class JobManager:
                 await asyncio.sleep(3)
                 continue
 
-            seen: set[str] = set(self.db.processed_listing_tokens(job_id))
+            seen: set[str] = set(self.db.processed_listing_tokens())
             empty_scrolls = 0
             scroll_rounds = 0
             page_cap = human_list_page_cap(job.get("max_pages"))
@@ -353,6 +361,8 @@ class JobManager:
                 while fresh_queue:
                     ad = fresh_queue.pop(0)
                     token = ad["token"]
+                    if token in seen:
+                        continue
                     title = ad.get("title") or ""
                     if not matches_keywords(title, job.get("title_filter") or []):
                         seen.add(token)
@@ -427,6 +437,7 @@ class JobManager:
                         batch_count += 1
                         self._batch_count_by_egress[egress] = batch_count
                     elif result == "error":
+                        seen.add(token)
                         batch_count += 1
                         self._batch_count_by_egress[egress] = batch_count
                     if result in {"ok", "error"}:

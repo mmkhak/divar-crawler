@@ -299,6 +299,7 @@ class BrowserSession:
         async with self._get_lock():
             await self.ensure()
             assert self._page is not None
+            await self._close_extra_tabs()
             page = self._page
             started = time.monotonic()
             try:
@@ -351,12 +352,15 @@ class BrowserSession:
                       const out = [];
                       for (const a of document.querySelectorAll('a[href*="/v/"]')) {
                         const href = a.href || a.getAttribute('href') || '';
-                        const m = href.match(/\\/v\\/([^/?#]+)/);
-                        if (!m || seen.has(m[1])) continue;
-                        seen.add(m[1]);
+                        const m = href.match(/\\/v\\/([^?#]+)/);
+                        if (!m) continue;
+                        const parts = m[1].split('/').filter(Boolean);
+                        const token = parts[parts.length - 1];
+                        if (!token || seen.has(token)) continue;
+                        seen.add(token);
                         const title = (a.innerText || a.getAttribute('title') || '')
                           .replace(/\\s+/g, ' ').trim().slice(0, 200);
-                        out.push({ token: m[1], title, href });
+                        out.push({ token, title, href });
                       }
                       return out;
                     }"""
@@ -374,40 +378,56 @@ class BrowserSession:
             ]
 
     async def open_ad_from_list(self, token: str, list_url: str) -> dict[str, Any]:
-        """Click a card from the list (fallback: direct /v/ URL), then reveal phone."""
+        """Open a card from the list in a new tab, reveal phone, then close the tab."""
         async with self._get_lock():
             await self.ensure()
             assert self._page is not None
-            page = self._page
-            opened = await self._open_listing_from_list(token, list_url)
-            if opened.get("error") and not opened.get("needs_captcha") and not opened.get("needs_login"):
-                return {
-                    "phones": [],
-                    "needs_login": False,
-                    "needs_captcha": False,
-                    "error": opened["error"],
-                    "description": "",
-                }
-            if opened.get("needs_captcha"):
-                return {
-                    "phones": [],
-                    "needs_login": False,
-                    "needs_captcha": True,
-                    "error": "captcha",
-                    "vnc_url": opened.get("vnc_url"),
-                    "description": "",
-                }
-            if opened.get("needs_login"):
-                return {
-                    "phones": [],
-                    "needs_login": True,
-                    "needs_captcha": False,
-                    "error": "login required",
-                    "description": "",
-                }
-            result = await self._reveal_phone_on_current_page(token)
-            await self._return_to_list(list_url)
-            return result
+            await self._close_extra_tabs()
+            ad_page, opened = await self._open_listing_in_new_tab(token)
+            keep_tab = False
+            try:
+                if opened.get("error") and not opened.get("needs_captcha") and not opened.get("needs_login"):
+                    return {
+                        "phones": [],
+                        "needs_login": False,
+                        "needs_captcha": False,
+                        "error": opened["error"],
+                        "description": "",
+                    }
+                if opened.get("needs_captcha"):
+                    keep_tab = True
+                    return {
+                        "phones": [],
+                        "needs_login": False,
+                        "needs_captcha": True,
+                        "error": "captcha",
+                        "vnc_url": opened.get("vnc_url"),
+                        "description": "",
+                    }
+                if opened.get("needs_login"):
+                    return {
+                        "phones": [],
+                        "needs_login": True,
+                        "needs_captcha": False,
+                        "error": "login required",
+                        "description": "",
+                    }
+                assert ad_page is not None
+                result = await self._reveal_phone_on_page(ad_page, token)
+                if result.get("needs_captcha"):
+                    keep_tab = True
+                return result
+            finally:
+                if ad_page is not None and not keep_tab:
+                    try:
+                        await ad_page.close()
+                    except Exception:
+                        pass
+                if not keep_tab and self._page is not None:
+                    try:
+                        await self._page.bring_to_front()
+                    except Exception:
+                        pass
 
     async def reveal_phone(self, token: str) -> dict[str, Any]:
         """Open listing page, browse a bit, click contact, return phones."""
@@ -438,11 +458,10 @@ class BrowserSession:
                     "error": "login required",
                     "description": "",
                 }
-            return await self._reveal_phone_on_current_page(token)
+            assert self._page is not None
+            return await self._reveal_phone_on_page(self._page, token)
 
-    async def _reveal_phone_on_current_page(self, token: str) -> dict[str, Any]:
-        page = self._page
-        assert page is not None
+    async def _reveal_phone_on_page(self, page: Any, token: str) -> dict[str, Any]:
         url = POST_URL.format(token=token)
         await self._human_browse_page(page, scrolls=random.randint(1, 3))
         fields = await self._scrape_listing_fields(page)
@@ -602,26 +621,49 @@ class BrowserSession:
             return {"needs_login": True, "error": "login required"}
         return {}
 
-    async def _open_listing_from_list(self, token: str, list_url: str) -> dict[str, Any]:
-        page = self._page
-        assert page is not None
+    async def _close_extra_tabs(self) -> None:
+        if self._context is None:
+            return
+        for tab in list(self._context.pages):
+            if tab is not self._page:
+                try:
+                    await tab.close()
+                except Exception:
+                    pass
+
+    async def _open_listing_in_new_tab(self, token: str) -> tuple[Any | None, dict[str, Any]]:
+        list_page = self._page
+        context = self._context
+        assert list_page is not None and context is not None
         url = POST_URL.format(token=token)
         started = time.monotonic()
-        clicked = False
+        ad_page = None
         try:
-            locator = page.locator(f'a[href*="/v/{token}"]').first
+            locator = list_page.locator(f'a[href*="/v/"][href*="/{token}"]').first
             if await locator.count() > 0:
                 await locator.scroll_into_view_if_needed(timeout=3000)
                 await self._human_pause(0.3, 0.9)
-                async with page.expect_navigation(wait_until="domcontentloaded", timeout=45000):
-                    await locator.click(timeout=5000)
-                clicked = True
+                async with context.expect_page(timeout=8000) as new_page_info:
+                    await locator.click(button="middle", timeout=5000)
+                ad_page = await new_page_info.value
+                await ad_page.wait_for_load_state("domcontentloaded", timeout=45000)
         except Exception:
-            clicked = False
-        if not clicked:
+            if ad_page is not None:
+                try:
+                    await ad_page.close()
+                except Exception:
+                    pass
+                ad_page = None
+        if ad_page is None:
             try:
-                await page.goto(url, wait_until="domcontentloaded", timeout=45000)
+                ad_page = await context.new_page()
+                await ad_page.goto(url, wait_until="domcontentloaded", timeout=45000)
             except Exception as exc:
+                if ad_page is not None:
+                    try:
+                        await ad_page.close()
+                    except Exception:
+                        pass
                 self.traffic.record(
                     "BROWSER",
                     url,
@@ -629,56 +671,25 @@ class BrowserSession:
                     int((time.monotonic() - started) * 1000),
                     f"open from list fail {exc}",
                 )
-                return {"error": str(exc)[:200]}
+                return None, {"error": str(exc)[:200]}
+        try:
+            await ad_page.bring_to_front()
+        except Exception:
+            pass
         self.traffic.record(
             "BROWSER",
             url,
             200,
             int((time.monotonic() - started) * 1000),
-            f"open post from list {token}",
+            f"open post in new tab {token}",
         )
         await self._human_pause(0.7, 1.6)
-        await self._dismiss_overlays(page)
-        if await self._looks_like_captcha(page):
-            return self._captcha_result(url, started)
-        if await self._looks_like_login(page):
-            return {"needs_login": True, "error": "login required"}
-        return {}
-
-    def _on_search_list_page(self, list_url: str) -> bool:
-        current = (self._page.url if self._page else "") or ""
-        if "/s/" not in current:
-            return False
-        try:
-            from urllib.parse import urlparse
-
-            want = urlparse(list_url)
-            got = urlparse(current)
-            if want.path and got.path and want.path.rstrip("/") == got.path.rstrip("/"):
-                return True
-        except Exception:
-            pass
-        return "/s/" in current
-
-    async def _return_to_list(self, list_url: str) -> None:
-        page = self._page
-        if page is None:
-            return
-        await self._human_pause(0.5, 1.4)
-        try:
-            await page.go_back(wait_until="domcontentloaded", timeout=30000)
-            await self._human_pause(0.5, 1.2)
-            if self._on_search_list_page(list_url):
-                await self._dismiss_overlays(page)
-                return
-        except Exception:
-            pass
-        try:
-            await page.goto(list_url, wait_until="domcontentloaded", timeout=60000)
-            await self._human_pause(0.6, 1.4)
-            await self._dismiss_overlays(page)
-        except Exception:
-            pass
+        await self._dismiss_overlays(ad_page)
+        if await self._looks_like_captcha(ad_page):
+            return ad_page, self._captcha_result(url, started)
+        if await self._looks_like_login(ad_page):
+            return ad_page, {"needs_login": True, "error": "login required"}
+        return ad_page, {}
 
     async def _human_pause(self, lo: float = 0.5, hi: float = 1.5) -> None:
         page = self._page
